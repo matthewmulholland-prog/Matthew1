@@ -233,6 +233,9 @@ def ask_claude(title, candidates):
     """Return {'is_13g': bool, 'match': int|None}. None if Claude is unavailable."""
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
+        if not getattr(ask_claude, "warned", False):
+            log("WARNING: ANTHROPIC_API_KEY is not set; near-match emails will be forwarded without a Claude check")
+            ask_claude.warned = True
         return None
     prompt = (
         "An email arrived with this subject:\n"
