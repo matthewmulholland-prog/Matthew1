@@ -280,9 +280,14 @@ def run_once(slack, lookback_min=None, audit=False):
         oldest = now - lookback_min * 60
     jessie_msgs = [m for m in slack.history(JESSIE, oldest) if "thread_ts" not in m
                    or m.get("thread_ts") == m.get("ts")]
-    titles = sec_titles(slack.history(SEC, oldest - 600))
+    sec_msgs = slack.history(SEC, oldest - 600)
+    titles = sec_titles(sec_msgs)
     counts = {"react": 0, "forward": 0, "wait": 0, "skip": 0}
     if audit:
+        log(f"SEC posts read: {len(sec_msgs)}, 8-K/10-Q titles parsed: {len(titles)}")
+        if sec_msgs and not titles:
+            log("no titles parsed; raw sample of one SEC post follows:")
+            print(json.dumps(sec_msgs[0], indent=2)[:3000])
         for msg in sorted(jessie_msgs, key=lambda m: float(m["ts"])):
             action, emoji = decide(msg, now, titles, slack, ignore_reactions=True)
             have = [r["name"] for r in msg.get("reactions", [])]
