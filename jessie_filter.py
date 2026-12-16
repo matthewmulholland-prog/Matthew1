@@ -271,7 +271,7 @@ def decide(msg, now, titles, slack, ignore_reactions=False):
     return "forward", None
 
 
-def run_once(slack, lookback_min=None, audit=False):
+def run_once(slack, lookback_min=None, audit=False, args_only_misses=True):
     now = time.time()
     state = load_state()
     first_run = not state["done"]
@@ -288,10 +288,17 @@ def run_once(slack, lookback_min=None, audit=False):
         if sec_msgs and not titles:
             log("no titles parsed; raw sample of one SEC post follows:")
             print(json.dumps(sec_msgs[0], indent=2)[:3000])
+        for t in titles:
+            log(f"SEC title: {t[:90]!r}")
         for msg in sorted(jessie_msgs, key=lambda m: float(m["ts"])):
             action, emoji = decide(msg, now, titles, slack, ignore_reactions=True)
             have = [r["name"] for r in msg.get("reactions", [])]
-            log(f"{email_title(msg)[:70]!r} existing={have} script={emoji or action}")
+            if "white_check_mark" in have and emoji != "white_check_mark":
+                t = email_title(msg)
+                best = max(titles, key=lambda s: jaccard(t, s), default="")
+                log(f"MISS {t[:70]!r} best={best[:60]!r} score={jaccard(t, best):.2f}")
+            elif not args_only_misses:
+                log(f"{email_title(msg)[:70]!r} existing={have} script={emoji or action}")
         return
     for msg in sorted(jessie_msgs, key=lambda m: float(m["ts"])):
         ts = msg["ts"]
