@@ -34,7 +34,7 @@ JESSIE = "C8QPUF8CA"
 SEC = "C01DS0NAR6E"
 JESSIE_2 = "C0CT4BT45HC"
 
-GRACE_SECONDS = 8 * 60       # wait this long for the SEC post before giving up
+GRACE_SECONDS = 5 * 60      # wait this long for the SEC post before giving up
 LOOP_INTERVAL = 120
 WINDOW_START = dt.time(20, 30)
 WINDOW_END = dt.time(23, 30)
