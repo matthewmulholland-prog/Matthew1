@@ -241,9 +241,9 @@ def save_state(state, now):
     os.replace(tmp, STATE_FILE)
 
 
-def decide(msg, now, titles, slack):
+def decide(msg, now, titles, slack, ignore_reactions=False):
     """Return ('react', emoji) | ('forward', None) | ('wait', None) | ('skip', None)."""
-    if has_action_reaction(msg):
+    if has_action_reaction(msg) and not ignore_reactions:
         return "skip", None
     title = email_title(msg)
     body = title
@@ -271,7 +271,7 @@ def decide(msg, now, titles, slack):
     return "forward", None
 
 
-def run_once(slack, lookback_min=None):
+def run_once(slack, lookback_min=None, audit=False):
     now = time.time()
     state = load_state()
     first_run = not state["done"]
@@ -282,6 +282,12 @@ def run_once(slack, lookback_min=None):
                    or m.get("thread_ts") == m.get("ts")]
     titles = sec_titles(slack.history(SEC, oldest - 600))
     counts = {"react": 0, "forward": 0, "wait": 0, "skip": 0}
+    if audit:
+        for msg in sorted(jessie_msgs, key=lambda m: float(m["ts"])):
+            action, emoji = decide(msg, now, titles, slack, ignore_reactions=True)
+            have = [r["name"] for r in msg.get("reactions", [])]
+            log(f"{email_title(msg)[:70]!r} existing={have} script={emoji or action}")
+        return
     for msg in sorted(jessie_msgs, key=lambda m: float(m["ts"])):
         ts = msg["ts"]
         if ts in state["done"]:
@@ -317,16 +323,17 @@ def main():
     g.add_argument("--loop", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--lookback", type=int, metavar="MIN", help="read this many minutes back (testing)")
+    ap.add_argument("--audit", action="store_true", help="compare decisions with existing reactions; changes nothing")
     ap.add_argument("--ignore-window", action="store_true", help="skip the 20:30-23:30 UTC guard")
     a = ap.parse_args()
     token = os.environ.get("SLACK_BOT_TOKEN")
     if not token:
         sys.exit("SLACK_BOT_TOKEN is not set")
-    slack = Slack(token, a.dry_run)
+    slack = Slack(token, a.dry_run or a.audit)
     while True:
         if a.ignore_window or in_window():
             try:
-                run_once(slack, a.lookback)
+                run_once(slack, a.lookback, a.audit)
             except Exception as e:
                 log(f"pass failed: {e}")
         elif a.loop:
