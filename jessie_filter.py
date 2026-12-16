@@ -152,7 +152,9 @@ class Slack:
 
     def history(self, channel, oldest):
         out, cursor = [], None
+        self.pages = 0
         while True:
+            self.pages += 1
             p = {"channel": channel, "oldest": f"{oldest:.6f}", "limit": 200}
             if cursor:
                 p["cursor"] = cursor
@@ -160,6 +162,7 @@ class Slack:
             out += b.get("messages", [])
             cursor = (b.get("response_metadata") or {}).get("next_cursor")
             if not cursor:
+                self.last_pages = self.pages
                 return out
 
     def react(self, ts, emoji):
@@ -281,10 +284,19 @@ def run_once(slack, lookback_min=None, audit=False, args_only_misses=True):
     jessie_msgs = [m for m in slack.history(JESSIE, oldest) if "thread_ts" not in m
                    or m.get("thread_ts") == m.get("ts")]
     sec_msgs = slack.history(SEC, oldest - 600)
+    sec_pages = getattr(slack, 'last_pages', '?')
     titles = sec_titles(sec_msgs)
     counts = {"react": 0, "forward": 0, "wait": 0, "skip": 0}
     if audit:
-        log(f"SEC posts read: {len(sec_msgs)}, 8-K/10-Q titles parsed: {len(titles)}")
+        log(f"SEC posts read: {len(sec_msgs)} in {sec_pages} page(s), 8-K/10-Q titles parsed: {len(titles)}")
+        if sec_msgs:
+            tss = sorted(float(m['ts']) for m in sec_msgs)
+            f = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime('%m-%d %H:%MZ')
+            log(f"SEC range: {f(tss[0])} .. {f(tss[-1])}")
+        if jessie_msgs:
+            tss = sorted(float(m['ts']) for m in jessie_msgs)
+            log(f"jessie range: {f(tss[0])} .. {f(tss[-1])}, {len(jessie_msgs)} msgs")
+        parsed_all = [(m, parse_sec_post(m)) for m in sec_msgs]
         if sec_msgs and not titles:
             log("no titles parsed; raw sample of one SEC post follows:")
             print(json.dumps(sec_msgs[0], indent=2)[:3000])
@@ -297,6 +309,12 @@ def run_once(slack, lookback_min=None, audit=False, args_only_misses=True):
                 t = email_title(msg)
                 best = max(titles, key=lambda s: jaccard(t, s), default="")
                 log(f"MISS {t[:70]!r} best={best[:60]!r} score={jaccard(t, best):.2f}")
+                key = re.split(r"\s+-\s+|:", t)[0].split()
+                key = " ".join(key[:2]).lower()
+                hits = [p for _, p in parsed_all if p and key and key in message_blob(_).lower()]
+                hits += [("raw", message_blob(_)[:90]) for _, p in parsed_all if not p and key and key in message_blob(_).lower()]
+                for h in hits[:2]:
+                    log(f"     SEC has: {h[0]} | {h[1][:80]}")
             elif not args_only_misses:
                 log(f"{email_title(msg)[:70]!r} existing={have} script={emoji or action}")
         return
