@@ -271,11 +271,13 @@ def decide(msg, now, titles, slack):
     return "forward", None
 
 
-def run_once(slack, ignore_window=False):
+def run_once(slack, lookback_min=None):
     now = time.time()
     state = load_state()
     first_run = not state["done"]
     oldest = now - (120 if first_run else GRACE_SECONDS + 300)
+    if lookback_min:
+        oldest = now - lookback_min * 60
     jessie_msgs = [m for m in slack.history(JESSIE, oldest) if "thread_ts" not in m
                    or m.get("thread_ts") == m.get("ts")]
     titles = sec_titles(slack.history(SEC, oldest - 600))
@@ -314,6 +316,7 @@ def main():
     g.add_argument("--once", action="store_true")
     g.add_argument("--loop", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--lookback", type=int, metavar="MIN", help="read this many minutes back (testing)")
     ap.add_argument("--ignore-window", action="store_true", help="skip the 20:30-23:30 UTC guard")
     a = ap.parse_args()
     token = os.environ.get("SLACK_BOT_TOKEN")
@@ -323,7 +326,7 @@ def main():
     while True:
         if a.ignore_window or in_window():
             try:
-                run_once(slack)
+                run_once(slack, a.lookback)
             except Exception as e:
                 log(f"pass failed: {e}")
         elif a.loop:
