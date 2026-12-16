@@ -310,7 +310,7 @@ def run_once(slack, lookback_min=None, audit=False, args_only_misses=True):
                 best = max(titles, key=lambda s: jaccard(t, s), default="")
                 log(f"MISS {t[:70]!r} best={best[:60]!r} score={jaccard(t, best):.2f}")
                 key = re.split(r"\s+-\s+|:", t)[0].split()
-                key = " ".join(key[:2]).lower()
+                key = key[0].lower() if key and len(key[0]) >= 4 else ""
                 hits = [p for _, p in parsed_all if p and key and key in message_blob(_).lower()]
                 hits += [("raw", message_blob(_)[:90]) for _, p in parsed_all if not p and key and key in message_blob(_).lower()]
                 for h in hits[:2]:
