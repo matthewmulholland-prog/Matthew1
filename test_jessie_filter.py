@@ -94,5 +94,63 @@ class Decide(unittest.TestCase):
             self.assertFalse(c.called)
 
 
+def sec_co(company, ftype, title, ts):
+    return {"ts": str(ts), "text": f"*{company}* (1): <http://x> :e-mail:",
+            "attachments": [{"text": f"Filing-Type: {ftype}\nTitle: {title}"}]}
+
+
+class CompanyMatch(unittest.TestCase):
+    def setUp(self):
+        self.recs = jf.sec_records([
+            sec_co("Worthington Industries", "8-K", "Worthington Enterprises Reports Second Quarter Fiscal 2027 Results", NOW - 600),
+            sec_co("Trimble", "8-K", "Trimble Accelerates Growth With $2.2 Billion Sale Of Transportation & Logistics Segment", NOW - 600),
+            sec_co("Canada Goose", "6-K", "Canada Goose Announces Commercial Leadership Succession", NOW - 600),
+            sec_co("Bank Of Montreal", "8-K", "Something", NOW - 600),
+            sec_co("Nordson", "8-K", "Nordson Corporation Reports Record Fourth Quarter", NOW - 90000),
+        ])
+        self.titles = jf.sec_titles([])
+
+    def test_company_name_prefix_is_extracted(self):
+        self.assertEqual(self.recs[0][0], "Worthington Industries")
+
+    def test_only_8k_10q_records(self):
+        self.assertNotIn("Canada Goose", [r[0] for r in self.recs])
+
+    def test_exhibit_email_gets_company_candidate(self):
+        c = jf.company_candidates("Worthington Enterprises - Q2 FY2027 Earnings Summary", NOW - 300, self.recs)
+        self.assertEqual(len(c), 1)
+
+    def test_different_wording_same_company(self):
+        c = jf.company_candidates("Trimble Inc. - Trimble to Divest Transportation & Logistics Segment", NOW - 300, self.recs)
+        self.assertEqual(len(c), 1)
+
+    def test_old_filing_is_not_a_candidate(self):
+        self.assertEqual(jf.company_candidates("Nordson - Results Presentation", NOW, self.recs), [])
+
+    def test_generic_first_word_is_not_used(self):
+        self.assertEqual(jf.company_candidates("Montreal bank news", NOW, self.recs), [])
+        self.assertIsNone(jf.company_key("Bank Of Montreal"))
+
+    def test_decide_uses_claude_for_company_candidate(self):
+        m = email("Worthington Enterprises - Q2 FY2027 Earnings Summary", NOW - 900)
+        with mock.patch.object(jf, "ask_claude", return_value={"is_13g": False, "match": 0}) as c:
+            r = jf.decide(m, NOW, [x[1] for x in self.recs], FakeSlack(), records=self.recs)
+        self.assertEqual(r, ("react", "white_check_mark"))
+        self.assertTrue(c.called)
+
+    def test_decide_forwards_when_claude_says_no_match(self):
+        m = email("Worthington Enterprises - Unrelated hiring news", NOW - 900)
+        with mock.patch.object(jf, "ask_claude", return_value={"is_13g": False, "match": None}):
+            r = jf.decide(m, NOW, [x[1] for x in self.recs], FakeSlack(), records=self.recs)
+        self.assertEqual(r[0], "forward")
+
+    def test_canada_goose_6k_still_forwards(self):
+        m = email("Canada Goose - Canada Goose Announces Commercial Leadership Succession", NOW - 900)
+        with mock.patch.object(jf, "ask_claude") as c:
+            r = jf.decide(m, NOW, [x[1] for x in self.recs], FakeSlack(), records=self.recs)
+        self.assertEqual(r[0], "forward")
+        self.assertFalse(c.called)
+
+
 if __name__ == "__main__":
     unittest.main()

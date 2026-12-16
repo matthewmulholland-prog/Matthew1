@@ -102,6 +102,43 @@ def sec_titles(sec_msgs):
     return out
 
 
+GENERIC_FIRST = {"first", "general", "american", "united", "national", "bank", "banco", "global",
+                 "international", "republic", "western", "southern", "northern", "public", "great",
+                 "home", "capital", "energy", "financial", "citizens", "new", "north", "south"}
+SUFFIXES = {"inc", "corp", "corporation", "company", "co", "ltd", "plc", "llc", "lp", "group",
+            "holdings", "the", "trust"}
+COMPANY_WINDOW = 3600  # seconds either side of the email
+
+
+def company_key(name):
+    toks = [t for t in norm(name).split() if t not in SUFFIXES]
+    if toks and len(toks[0]) >= 4 and toks[0] not in GENERIC_FIRST:
+        return toks[0]
+    return None
+
+
+def sec_records(sec_msgs):
+    """(company, title, ts) for each 8-K/10-Q post in #news-publisher-sec."""
+    out = []
+    for m in sec_msgs:
+        p = parse_sec_post(m)
+        if not p or p[0].upper() not in ("8-K", "10-Q"):
+            continue
+        c = re.match(r"\s*\*(.+?)\*", m.get("text") or "")
+        out.append((c.group(1) if c else "", p[1], float(m["ts"])))
+    return out
+
+
+def company_candidates(title, email_ts, records):
+    toks = tokens(title)
+    out = []
+    for company, t, ts in records:
+        k = company_key(company)
+        if k and k in toks and abs(ts - email_ts) <= COMPANY_WINDOW and t not in out:
+            out.append(t)
+    return out
+
+
 def exact_match(title, titles):
     t = norm(title)
     if not t:
@@ -200,11 +237,11 @@ def ask_claude(title, candidates):
     prompt = (
         "An email arrived with this subject:\n"
         f"{title}\n\n"
-        "Candidate SEC filing titles (8-K/10-Q) already published:\n"
+        "Candidate SEC filings (8-K/10-Q) already published for the same company or with similar titles:\n"
         + "\n".join(f"{i}: {c}" for i, c in enumerate(candidates))
         + "\n\nReply with JSON only: {\"is_13g\": <true if the email is about a "
         "Schedule 13G filing>, \"match\": <index of the candidate that is the same "
-        "announcement as the email, or null if none clearly is>}."
+        "announcement as the email (a press release, exhibit, presentation, earnings call notice or summary of the same event counts), or null if none clearly is>}."
     )
     body = json.dumps({"model": CLAUDE_MODEL, "max_tokens": 60,
                        "messages": [{"role": "user", "content": prompt}]}).encode()
@@ -244,7 +281,7 @@ def save_state(state, now):
     os.replace(tmp, STATE_FILE)
 
 
-def decide(msg, now, titles, slack, ignore_reactions=False):
+def decide(msg, now, titles, slack, ignore_reactions=False, records=None):
     """Return ('react', emoji) | ('forward', None) | ('wait', None) | ('skip', None)."""
     if has_action_reaction(msg) and not ignore_reactions:
         return "skip", None
@@ -263,6 +300,9 @@ def decide(msg, now, titles, slack, ignore_reactions=False):
     if age < GRACE_SECONDS:
         return "wait", None
     cands = fuzzy_candidates(title, titles)
+    for c in company_candidates(title, float(msg["ts"]), records or []):
+        if c not in cands:
+            cands.append(c)
     if cands:
         verdict = ask_claude(title, cands)
         if verdict:
@@ -286,6 +326,7 @@ def run_once(slack, lookback_min=None, audit=False, args_only_misses=True):
     sec_msgs = slack.history(SEC, oldest - 600)
     sec_pages = getattr(slack, 'last_pages', '?')
     titles = sec_titles(sec_msgs)
+    records = sec_records(sec_msgs)
     counts = {"react": 0, "forward": 0, "wait": 0, "skip": 0}
     if audit:
         log(f"SEC posts read: {len(sec_msgs)} in {sec_pages} page(s), 8-K/10-Q titles parsed: {len(titles)}")
@@ -303,7 +344,7 @@ def run_once(slack, lookback_min=None, audit=False, args_only_misses=True):
         for t in titles:
             log(f"SEC title: {t[:90]!r}")
         for msg in sorted(jessie_msgs, key=lambda m: float(m["ts"])):
-            action, emoji = decide(msg, now, titles, slack, ignore_reactions=True)
+            action, emoji = decide(msg, now, titles, slack, ignore_reactions=True, records=records)
             have = [r["name"] for r in msg.get("reactions", [])]
             if "white_check_mark" in have and emoji != "white_check_mark":
                 t = email_title(msg)
@@ -322,7 +363,7 @@ def run_once(slack, lookback_min=None, audit=False, args_only_misses=True):
         ts = msg["ts"]
         if ts in state["done"]:
             continue
-        action, emoji = decide(msg, now, titles, slack)
+        action, emoji = decide(msg, now, titles, slack, records=records)
         counts[action] += 1
         title = email_title(msg)
         if action == "react":
