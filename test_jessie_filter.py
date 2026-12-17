@@ -133,14 +133,16 @@ class CompanyMatch(unittest.TestCase):
 
     def test_decide_uses_claude_for_company_candidate(self):
         m = email("Worthington Enterprises - Q2 FY2027 Earnings Summary", NOW - 900)
-        with mock.patch.object(jf, "ask_claude", return_value={"is_13g": False, "match": 0}) as c:
+        with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "k"}), \
+                mock.patch.object(jf, "ask_claude", return_value={"is_13g": False, "match": 0}) as c:
             r = jf.decide(m, NOW, [x[1] for x in self.recs], FakeSlack(), records=self.recs)
         self.assertEqual(r, ("react", "white_check_mark"))
         self.assertTrue(c.called)
 
     def test_decide_forwards_when_claude_says_no_match(self):
         m = email("Worthington Enterprises - Unrelated hiring news", NOW - 900)
-        with mock.patch.object(jf, "ask_claude", return_value={"is_13g": False, "match": None}):
+        with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "k"}), \
+                mock.patch.object(jf, "ask_claude", return_value={"is_13g": False, "match": None}):
             r = jf.decide(m, NOW, [x[1] for x in self.recs], FakeSlack(), records=self.recs)
         self.assertEqual(r[0], "forward")
 
@@ -150,6 +152,43 @@ class CompanyMatch(unittest.TestCase):
             r = jf.decide(m, NOW, [x[1] for x in self.recs], FakeSlack(), records=self.recs)
         self.assertEqual(r[0], "forward")
         self.assertFalse(c.called)
+
+
+class NoKey(unittest.TestCase):
+    def setUp(self):
+        self.recs = jf.sec_records([
+            sec_co("Worthington Industries", "8-K", "Worthington Enterprises Reports Second Quarter Fiscal 2027 Results", NOW - 600),
+            sec_co("Liberty Global", "8-K", "Liberty Global Schedules Investor Call", NOW - 600),
+            sec_co("Salesforce", "8-K", "Other Events", NOW - 600),
+            sec_co("Canada Goose", "6-K", "x", NOW - 600),
+        ])
+        self.titles = [r[1] for r in self.recs]
+        self.env = mock.patch.dict("os.environ", {}, clear=False)
+        self.env.start()
+        import os
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+
+    def tearDown(self):
+        self.env.stop()
+
+    def d(self, title):
+        return jf.decide(email(title, NOW - 900), NOW, self.titles, FakeSlack(), records=self.recs)
+
+    def test_prefix_company_ticks(self):
+        self.assertEqual(self.d("Worthington Enterprises - Q2 FY2027 Earnings Summary"), ("react", "white_check_mark"))
+
+    def test_leading_words_without_separator_tick(self):
+        self.assertEqual(self.d("Q4 2026 Liberty Global Ltd. Earnings Conference Call"), ("react", "white_check_mark"))
+
+    def test_company_mentioned_late_in_title_forwards(self):
+        self.assertEqual(self.d("Ten stocks to buy now including Worthington and others today")[0], "forward")
+
+    def test_6k_company_forwards(self):
+        self.assertEqual(self.d("Canada Goose - Canada Goose Announces Succession")[0], "forward")
+
+    def test_toggle_off(self):
+        with mock.patch.object(jf, "COMPANY_TICK_WITHOUT_LLM", False):
+            self.assertEqual(self.d("Worthington Enterprises - Q2 FY2027 Earnings Summary")[0], "forward")
 
 
 if __name__ == "__main__":

@@ -12,7 +12,8 @@ title is a *near* match to an SEC post, so most runs cost zero tokens.
 Env vars:
   SLACK_BOT_TOKEN     required  (scopes: channels:history, channels:read, chat:write,
                                  reactions:write, files:read; bot must be in all 3 channels)
-  ANTHROPIC_API_KEY   optional  (without it, fuzzy cases are simply forwarded)
+  ANTHROPIC_API_KEY   optional  (without it, same-company 8-K/10-Q emails are ticked by a
+                                 stricter rule and other fuzzy cases are forwarded)
 
 Usage:
   python3 jessie_filter.py --once              # one pass (cron / scheduler)
@@ -40,6 +41,9 @@ WINDOW_START = dt.time(20, 30)
 WINDOW_END = dt.time(23, 30)
 STATE_FILE = os.environ.get("JESSIE_STATE", "jessie_state.json")
 CLAUDE_MODEL = "claude-haiku-5-5"
+# With no API key, tick an email when the same company (named at the start of the title)
+# has an 8-K/10-Q post within an hour. Set JESSIE_COMPANY_TICK=0 to turn this off.
+COMPANY_TICK_WITHOUT_LLM = os.environ.get("JESSIE_COMPANY_TICK", "1") != "0"
 
 ACTIONED = {"white_check_mark", "no_entry_sign"}
 RE_13G = re.compile(r"\b(?:SC\s*)?13G(?:/A)?\b", re.I)
@@ -129,8 +133,15 @@ def sec_records(sec_msgs):
     return out
 
 
-def company_candidates(title, email_ts, records):
-    toks = tokens(title)
+def lead_tokens(title):
+    """Tokens of the 'Company - Headline' prefix, or the first 5 words if there is no separator."""
+    prefix = re.split(r"\s+[-|:]\s+", title or "", maxsplit=1)[0]
+    toks = norm(prefix).split()
+    return set(toks) if prefix != title else set(toks[:5])
+
+
+def company_candidates(title, email_ts, records, strict=False):
+    toks = lead_tokens(title) if strict else tokens(title)
     out = []
     for company, t, ts in records:
         k = company_key(company)
@@ -302,6 +313,9 @@ def decide(msg, now, titles, slack, ignore_reactions=False, records=None):
     age = now - float(msg["ts"])
     if age < GRACE_SECONDS:
         return "wait", None
+    if (not os.environ.get("ANTHROPIC_API_KEY") and COMPANY_TICK_WITHOUT_LLM
+            and company_candidates(title, float(msg["ts"]), records or [], strict=True)):
+        return "react", "white_check_mark"
     cands = fuzzy_candidates(title, titles)
     for c in company_candidates(title, float(msg["ts"]), records or []):
         if c not in cands:
